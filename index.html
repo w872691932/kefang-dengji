@@ -368,13 +368,15 @@ const OCR_OPT = () => ({
   workerPath: new URL('ocr/worker.min.js', location.href).href,
   corePath: new URL('ocr/core/tesseract-core-simd-lstm.wasm.js', location.href).href,
   langPath: new URL('ocr/lang', location.href).href,
-  workerBlobURL: false, gzip: true
+  workerBlobURL: false, gzip: true,
+  cacheMethod: 'none'  /* 不用浏览器数据库缓存字库（主屏幕模式下会卡住），文件已由离线缓存保存 */
 });
 /* 只开一个识别程序（中文+数字一起），手机内存吃得消；每次识别前切换“只认数字”还是“认中文” */
-let ready = false, worker = null, curKind = '', loadPct = 0, loadMsg = '', waiting = false;
+let lastTick = 0, ready = false, worker = null, curKind = '', loadPct = 0, loadMsg = '', waiting = false;
 const LOAD_NAMES = {'loading tesseract core': '准备识别程序', 'loading language traineddata': '下载识别字库', 'initializing api': '启动识别程序'};
 function getWorker() {
   if (!worker) worker = Tesseract.createWorker(['chi_sim', 'eng'], 1, {...OCR_OPT(), logger: m => {
+    lastTick = Date.now();
     if (!LOAD_NAMES[m.status]) return;
     loadMsg = LOAD_NAMES[m.status]; loadPct = Math.round((m.progress || 0) * 100);
     if (waiting) $('#ocrStatus').textContent = `第一次使用，正在${loadMsg}… ${loadPct}%（要联网，请稍等）`;
@@ -550,7 +552,10 @@ async function runOcr(card, framed) {
   waiting = true;
   let timer;
   try {
-    const v = await Promise.race([readCard(card, framed), new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('timeout')), ready ? 45000 : 180000); })]);
+    if (!ready && loadMsg) st.textContent = `第一次使用，正在${loadMsg}… ${loadPct}%（要联网，请稍等）`;
+    lastTick = Date.now();
+    /* 30 秒没有任何动静就停下，不让人干等 */
+    const v = await Promise.race([readCard(card, framed), new Promise((_, rej) => { timer = setInterval(() => { if (Date.now() - lastTick > 30000) rej(new Error('timeout')); }, 2000); })]);
     if (!v.name && !v.id) { st.textContent = '没认出来。请把身份证放平、避开灯光反光，对准框再拍一次。'; return; }
     if (v.name) $('#name').value = v.name;
     if (v.id) $('#idno').value = v.id;
@@ -558,9 +563,9 @@ async function runOcr(card, framed) {
     st.textContent = v.sure && v.name ? '识别好了，请对照身份证核对一下姓名。' : !v.sure && v.id ? '号码可能认错了，请对照身份证仔细核对。' : '只认出一部分，没认出的请手动填写。';
     if (!$('#room').value) $('#rooms').scrollIntoView({block: 'center'});
   } catch (err) {
-    if (err && err.message === 'timeout') { resetWorker(); st.textContent = '识别太久了，已经停下。请检查网络后再拍一次，或手动填写。'; }
+    if (err && err.message === 'timeout') { const at = ready ? '识别' : loadMsg || '启动'; resetWorker(); st.textContent = `识别卡住了，已经停下（卡在：${at}）。请再拍一次，或手动填写。`; }
     else { resetWorker(); st.textContent = '识别没成功，请再拍一次，或手动填写。'; }
-  } finally { waiting = false; clearTimeout(timer); }
+  } finally { waiting = false; clearInterval(timer); }
 }
 
 /* 取景框拍照 */
