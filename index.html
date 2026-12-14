@@ -397,13 +397,50 @@ const OCR_OPT = () => ({
 /* 只开一个识别程序（中文+数字一起），手机内存吃得消；每次识别前切换“只认数字”还是“认中文” */
 let lastTick = 0, ready = false, worker = null, curKind = '', loadPct = 0, loadMsg = '', waiting = false;
 const LOAD_NAMES = {'loading tesseract core': '准备识别程序', 'loading language traineddata': '下载识别字库', 'initializing api': '启动识别程序'};
+/* 识别程序和字库约 8.7MB：第一次下载时显示进度，存进手机里单独的缓存，以后更新 app 也不用重新下载 */
+const OCR_CACHE = 'hotel-ocr-1';
+const OCR_FILES = [['ocr/worker.min.js', 111307], ['ocr/core/tesseract-core-simd-lstm.wasm.js', 3899472], ['ocr/lang/chi_sim.traineddata.gz', 1718768], ['ocr/lang/eng.traineddata.gz', 2952873]];
+let downloading = false, dlText = '';
+const mb = n => (n / 1048576).toFixed(1);
+async function ensureOcrFiles() {
+  if (!('caches' in window)) return;
+  const cache = await caches.open(OCR_CACHE);
+  const total = OCR_FILES.reduce((n, f) => n + f[1], 0);
+  let done = 0;
+  for (const [path, size] of OCR_FILES) {
+    const url = new URL(path, location.href).href;
+    if (await cache.match(url)) { done += size; continue; }
+    downloading = true;
+    const ctl = new AbortController();
+    let last = Date.now();
+    const stall = setInterval(() => { if (Date.now() - last > 45000) ctl.abort(); }, 3000);
+    try {
+      const r = await fetch(url, {signal: ctl.signal, cache: 'no-store'});
+      if (!r.ok) throw new Error('http ' + r.status);
+      const rd = r.body.getReader(), parts = [];
+      let got = 0;
+      for (;;) {
+        const {done: end, value} = await rd.read();
+        if (end) break;
+        parts.push(value); got += value.length; last = lastTick = Date.now();
+        dlText = `正在下载识别程序（只需下载一次）… ${mb(Math.min(total, done + got))} / ${mb(total)} MB`;
+        if (waiting) $('#ocrStatus').textContent = dlText;
+      }
+      done += size;
+      await cache.put(url, new Response(new Blob(parts), {headers: {'Content-Type': path.endsWith('.js') ? 'text/javascript' : 'application/octet-stream'}}));
+    } catch (e) {
+      throw new Error(ctl.signal.aborted ? 'stall' : 'net');
+    } finally { clearInterval(stall); }
+  }
+  downloading = false;
+}
 function getWorker() {
-  if (!worker) worker = Tesseract.createWorker(['chi_sim', 'eng'], 1, {...OCR_OPT(), logger: m => {
+  if (!worker) worker = ensureOcrFiles().then(() => Tesseract.createWorker(['chi_sim', 'eng'], 1, {...OCR_OPT(), logger: m => {
     lastTick = Date.now();
     if (!LOAD_NAMES[m.status]) return;
     loadMsg = LOAD_NAMES[m.status]; loadPct = Math.round((m.progress || 0) * 100);
-    if (waiting) $('#ocrStatus').textContent = `第一次使用，正在${loadMsg}… ${loadPct}%（要联网，请稍等）`;
-  }}).then(w => { ready = true; return w; }).catch(e => { worker = null; throw e; });
+    if (waiting) $('#ocrStatus').textContent = `正在${loadMsg}… ${loadPct}%`;
+  }})).then(w => { ready = true; return w; }).catch(e => { worker = null; downloading = false; throw e; });
   return worker;
 }
 function resetWorker() { const w = worker; worker = null; ready = false; curKind = ''; if (w) w.then(x => x.terminate()).catch(() => {}); }
@@ -622,10 +659,10 @@ async function runOcr(card, framed) {
   waiting = true;
   let timer;
   try {
-    if (!ready && loadMsg) st.textContent = `第一次使用，正在${loadMsg}… ${loadPct}%（要联网，请稍等）`;
+    if (downloading && dlText) st.textContent = dlText;
     lastTick = Date.now();
-    /* 30 秒没有任何动静就停下，不让人干等 */
-    const v = await Promise.race([readCard(card, framed), new Promise((_, rej) => { timer = setInterval(() => { if (Date.now() - lastTick > 30000) rej(new Error('timeout')); }, 2000); })]);
+    /* 识别时 30 秒没有任何动静就停下（下载时另有判断：45 秒没收到数据才算断了） */
+    const v = await Promise.race([readCard(card, framed), new Promise((_, rej) => { timer = setInterval(() => { if (!downloading && Date.now() - lastTick > 30000) rej(new Error('timeout')); }, 2000); })]);
     if (!v.name && !v.id) { st.textContent = '没认出来。请把身份证放平、避开灯光反光，对准框再拍一次。'; return; }
     if (v.name) $('#name').value = v.name;
     if (v.id) $('#idno').value = v.id;
@@ -636,6 +673,7 @@ async function runOcr(card, framed) {
     if (!$('#room').value) $('#rooms').scrollIntoView({block: 'center'});
   } catch (err) {
     if (err && err.message === 'timeout') { const at = ready ? '识别' : loadMsg || '启动'; resetWorker(); st.textContent = `识别卡住了，已经停下（卡在：${at}）。请再拍一次，或手动填写。`; }
+    else if (err && (err.message === 'stall' || err.message === 'net')) { resetWorker(); st.textContent = '网络太慢，识别程序没下载完。请连上 WiFi 后再拍一次（已经下载好的部分会保留），这次先手动填写。'; }
     else { resetWorker(); st.textContent = '识别没成功，请再拍一次，或手动填写。'; }
   } finally { waiting = false; clearInterval(timer); }
 }
@@ -840,7 +878,13 @@ loadAll();
 resetForm(); render(); bkInfo();
 setTimeout(warmOcr, 1500);
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
-if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
+if ('serviceWorker' in navigator && (location.protocol === 'https:' || location.hostname === 'localhost')) {
+  navigator.serviceWorker.register('sw.js').catch(() => {});
+  /* 第一次打开时离线功能还没接管页面：接管后刷新一次，之后识别程序都从手机里读 */
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!sessionStorage.getItem('swReload') && !waiting) { sessionStorage.setItem('swReload', '1'); location.reload(); }
+  });
+}
 }
 </script>
 </body>
