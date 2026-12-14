@@ -370,17 +370,19 @@ const OCR_OPT = () => ({
   langPath: new URL('ocr/lang', location.href).href,
   workerBlobURL: false, gzip: true
 });
-const workers = {};
-function getWorker(lang) {
-  if (!workers[lang]) workers[lang] = (async () => {
-    const w = await Tesseract.createWorker(lang, 1, OCR_OPT());
-    if (lang === 'eng') await w.setParameters({tessedit_char_whitelist: '0123456789X', tessedit_pageseg_mode: '7'});
-    else await w.setParameters({tessedit_pageseg_mode: '7'});
-    return w;
-  })().catch(e => { delete workers[lang]; throw e; });
-  return workers[lang];
+/* 只开一个识别程序（中文+数字一起），手机内存吃得消；每次识别前切换“只认数字”还是“认中文” */
+let ready = false, worker = null, curKind = '', loadPct = 0, loadMsg = '', waiting = false;
+const LOAD_NAMES = {'loading tesseract core': '准备识别程序', 'loading language traineddata': '下载识别字库', 'initializing api': '启动识别程序'};
+function getWorker() {
+  if (!worker) worker = Tesseract.createWorker(['chi_sim', 'eng'], 1, {...OCR_OPT(), logger: m => {
+    if (!LOAD_NAMES[m.status]) return;
+    loadMsg = LOAD_NAMES[m.status]; loadPct = Math.round((m.progress || 0) * 100);
+    if (waiting) $('#ocrStatus').textContent = `第一次使用，正在${loadMsg}… ${loadPct}%（要联网，请稍等）`;
+  }}).then(w => { ready = true; return w; }).catch(e => { worker = null; throw e; });
+  return worker;
 }
-function warmOcr() { if (window.Tesseract) { getWorker('eng').catch(() => {}); getWorker('chi_sim').catch(() => {}); } }
+function resetWorker() { const w = worker; worker = null; ready = false; curKind = ''; if (w) w.then(x => x.terminate()).catch(() => {}); }
+function warmOcr() { if (window.Tesseract) getWorker().catch(() => {}); }
 
 /* 身份证号：出生日期也要合理 */
 function idPlausible(id) {
@@ -434,7 +436,15 @@ function clean(src, mode) {
   g.putImageData(im, 0, 0);
   return c;
 }
-const ocrText = async (lang, canvas) => (await (await getWorker(lang)).recognize(canvas)).data.text || '';
+async function ocrText(kind, canvas, psm = '7') {
+  const w = await getWorker();
+  const k = kind + psm;
+  if (curKind !== k) {
+    await w.setParameters({tessedit_char_whitelist: kind === 'id' ? '0123456789X' : '', tessedit_pageseg_mode: psm});
+    curKind = k;
+  }
+  return (await w.recognize(canvas)).data.text || '';
+}
 
 /* 在一块区域里找到黑色字那一行，只留这一行（不要蓝色标签和底纹） */
 function inkCrop(src, x0, y0, x1, y1, outH) {
@@ -484,13 +494,13 @@ async function readCard(card, framed) {
     : [[0, .6, 1, 1], [0, 0, 1, 1]];
   if (framed) for (const H of [60, 90]) {
     const c = inkCrop(card, .26, .70, .99, .98, H);
-    if (c) add(await ocrText('eng', c), 1);
+    if (c) add(await ocrText('id', c), 1);
   }
   for (const b of idBoxes) {
     if (Object.values(votes).some(v => v >= 2)) break;
     const raw = cropRel(card, ...b, 1400);
     for (const mode of [0, 1]) {
-      add(await ocrText('eng', clean(raw, mode)), 1);
+      add(await ocrText('id', clean(raw, mode)), 1);
       if (Object.values(votes).some(v => v >= 2)) break;
     }
     if (Object.values(votes).some(v => v >= 2)) break;
@@ -498,7 +508,7 @@ async function readCard(card, framed) {
   let id = Object.entries(votes).sort((a, b) => b[1] - a[1])[0]?.[0] || '';
   if (!id) {
     /* 没有通过校验位的：取出现最多的 18 位，提醒核对 */
-    const t = await ocrText('eng', clean(cropRel(card, ...idBoxes[0], 1400), 0));
+    const t = await ocrText('id', clean(cropRel(card, ...idBoxes[0], 1400), 0));
     id = idCandidates(t)[0] || '';
   }
   /* 姓名：找到黑字那一行，用几种大小读，常见姓氏开头、几次读得一样的优先 */
@@ -508,7 +518,7 @@ async function readCard(card, framed) {
     const sc = x => (SUR.includes(x[0]) ? 2 : 0) + (x.length >= 2 && x.length <= 4 ? 1 : 0) + cands.filter(y => y === x).length;
     for (const H of [50, 100, 70]) {
       const c = inkCrop(card, .14, .02, .64, .24, H); if (!c) continue;
-      const t = (await ocrText('chi_sim', c)).replace(/[^\u4e00-\u9fa5·]/g, '').replace(/^(姓名|名)/, '');
+      const t = (await ocrText('name', c)).replace(/[^\u4e00-\u9fa5·]/g, '').replace(/^(姓名|名)/, '');
       if (t) cands.push(t.slice(0, 5));
       const top = [...cands].sort((a, b) => sc(b) - sc(a))[0];
       if (top && sc(top) >= 4) break;
@@ -518,10 +528,7 @@ async function readCard(card, framed) {
   }
   if (!name) {
     /* 整张图再找一次“姓名”那行 */
-    const w = await getWorker('chi_sim');
-    await w.setParameters({tessedit_pageseg_mode: '3'});
-    try { name = parseName(await ocrText('chi_sim', clean(card, 0))); }
-    finally { await w.setParameters({tessedit_pageseg_mode: '7'}); }
+    name = parseName(await ocrText('name', clean(card, 0), '3'));
   }
   return {name, id, sure: !!id && idPlausible(id)};
 }
@@ -539,9 +546,11 @@ async function runOcr(card, framed) {
   const st = $('#ocrStatus');
   $('#preview').src = card.toDataURL('image/jpeg', 0.8); $('#preview').hidden = false;
   if (!window.Tesseract) { st.textContent = '识别程序没加载好，请看着照片手动填写。'; return; }
-  st.textContent = '正在识别，请稍等…（第一次会慢一些）';
+  st.textContent = '正在识别，请稍等…';
+  waiting = true;
+  let timer;
   try {
-    const v = await readCard(card, framed);
+    const v = await Promise.race([readCard(card, framed), new Promise((_, rej) => { timer = setTimeout(() => rej(new Error('timeout')), ready ? 45000 : 180000); })]);
     if (!v.name && !v.id) { st.textContent = '没认出来。请把身份证放平、避开灯光反光，对准框再拍一次。'; return; }
     if (v.name) $('#name').value = v.name;
     if (v.id) $('#idno').value = v.id;
@@ -549,8 +558,9 @@ async function runOcr(card, framed) {
     st.textContent = v.sure && v.name ? '识别好了，请对照身份证核对一下姓名。' : !v.sure && v.id ? '号码可能认错了，请对照身份证仔细核对。' : '只认出一部分，没认出的请手动填写。';
     if (!$('#room').value) $('#rooms').scrollIntoView({block: 'center'});
   } catch (err) {
-    st.textContent = '识别没成功，请再拍一次，或手动填写。';
-  }
+    if (err && err.message === 'timeout') { resetWorker(); st.textContent = '识别太久了，已经停下。请检查网络后再拍一次，或手动填写。'; }
+    else { resetWorker(); st.textContent = '识别没成功，请再拍一次，或手动填写。'; }
+  } finally { waiting = false; clearTimeout(timer); }
 }
 
 /* 取景框拍照 */
@@ -578,7 +588,7 @@ function grabFrame() {
   const k = Math.max(vr.width / vw, vr.height / vh);
   const ox = (vr.width - vw * k) / 2, oy = (vr.height - vh * k) / 2;
   const sx = (box.left - vr.left - ox) / k, sy = (box.top - vr.top - oy) / k, sw = box.width / k, sh = box.height / k;
-  const outW = Math.min(1800, Math.round(sw));
+  const outW = Math.min(1400, Math.round(sw));
   const c = document.createElement('canvas');
   c.width = outW; c.height = Math.round(outW * sh / sw);
   c.getContext('2d').drawImage(v, sx, sy, sw, sh, 0, 0, c.width, c.height);
@@ -601,7 +611,7 @@ $('#file').addEventListener('change', async () => {
   const url = URL.createObjectURL(f);
   const img = new Image();
   img.onload = () => {
-    const k = Math.min(1, 2000 / Math.max(img.naturalWidth, img.naturalHeight));
+    const k = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
     const c = document.createElement('canvas');
     c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
     c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
@@ -748,6 +758,7 @@ $('#importFile').addEventListener('change', async () => {
 /* ---------- 启动 ---------- */
 loadAll();
 resetForm(); render(); bkInfo();
+setTimeout(warmOcr, 1500);
 if (navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(() => {});
 if ('serviceWorker' in navigator && location.protocol === 'https:') navigator.serviceWorker.register('sw.js').catch(() => {});
 }
