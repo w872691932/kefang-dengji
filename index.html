@@ -25,6 +25,8 @@ main{max-width:640px;margin:0 auto;padding:16px}
 section[hidden]{display:none}
 h2{font-size:26px;margin:8px 0 12px}
 label{display:block;font-size:20px;font-weight:700;margin:16px 0 6px}
+textarea{width:100%;font:inherit;font-size:22px;padding:10px 14px;border:2px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);resize:vertical}
+textarea:focus{outline:3px solid var(--red);outline-offset:1px;border-color:var(--red)}
 input{width:100%;font-size:24px;padding:12px 14px;border:2px solid var(--line);border-radius:12px;background:var(--bg);color:var(--ink);min-height:60px}
 input:focus{outline:3px solid var(--red);outline-offset:1px;border-color:var(--red)}
 button{font:inherit;cursor:pointer;border-radius:14px;border:0;min-height:56px}
@@ -119,6 +121,17 @@ nav button[aria-current=page]{color:var(--red);box-shadow:inset 0 5px 0 var(--re
     <input id="idno" placeholder="18位号码" maxlength="18" autocapitalize="characters">
     <p class="warn" id="idWarn"></p>
     <div class="visit" id="visit"></div>
+
+    <div class="row2">
+      <div><label for="sex">性别</label><input id="sex" placeholder="男/女"></div>
+      <div><label for="nation">民族</label><input id="nation" placeholder="例如 汉" list="nations"></div>
+    </div>
+    <datalist id="nations"></datalist>
+    <label for="birth">出生日期</label>
+    <input id="birth" placeholder="例如 1975年3月8日">
+    <label for="addr">住址</label>
+    <textarea id="addr" rows="2" placeholder="身份证上的住址"></textarea>
+    <p class="hint">性别和出生日期会按身份证号自动填好。</p>
 
     <label for="phone">手机号</label>
     <input id="phone" type="tel" inputmode="tel" placeholder="11位手机号" maxlength="11">
@@ -268,7 +281,7 @@ const countOf = id => stays.filter(s => s.idNo === id).length;
 /* ---------- 登记表 ---------- */
 function resetForm() {
   editingId = null;
-  for (const k of ['room', 'name', 'idno', 'phone', 'fee']) $('#' + k).value = '';
+  for (const k of ['room', 'name', 'idno', 'phone', 'fee', 'sex', 'nation', 'birth', 'addr']) $('#' + k).value = '';
   setMode('once');
   renderRooms();
   $('#date').value = localDay();
@@ -283,6 +296,10 @@ function checkId() {
   $('#idWarn').textContent = id.length === 18 && !idOk(id) ? '这个号码好像不对，请对照身份证再看一下' : '';
   const v = $('#visit');
   if (id.length !== 18) { v.textContent = ''; return; }
+  if (idOk(id)) {
+    $('#sex').value = +id[16] % 2 ? '男' : '女';
+    $('#birth').value = `${id.slice(6, 10)}年${+id.slice(10, 12)}月${+id.slice(12, 14)}日`;
+  }
   const past = stays.filter(s => s.idNo === id && s.id !== editingId);
   if (!past.length) { v.innerHTML = '新客人，这是<span class="badge">第 1 次</span>入住'; return; }
   past.sort((a, b) => b.date.localeCompare(a.date));
@@ -290,6 +307,8 @@ function checkId() {
   v.innerHTML = `老客人！这次是<span class="badge">第 ${past.length + 1} 次</span>入住<br><span class="meta">上次：${esc(showDay(last.date))} 住 ${esc(last.room)} 房</span>`;
   if (!$('#name').value && last.name) $('#name').value = last.name;
   if (!$('#phone').value && last.phone) $('#phone').value = last.phone;
+  if (!$('#nation').value && last.nation) $('#nation').value = last.nation;
+  if (!$('#addr').value && last.addr) $('#addr').value = last.addr;
 }
 function checkPhone() {
   const p = cleanPhone($('#phone').value);
@@ -323,6 +342,10 @@ $('#form').addEventListener('submit', async e => {
     name: $('#name').value.trim(),
     idNo: cleanId($('#idno').value),
     phone: cleanPhone($('#phone').value),
+    sex: $('#sex').value.trim(),
+    nation: $('#nation').value.trim(),
+    birth: $('#birth').value.trim(),
+    addr: $('#addr').value.trim().replace(/\s+/g, ''),
     fee: $('#fee').value.trim() === '' ? '' : String(money($('#fee').value)),
     feeMode,
     date: $('#date').value || localDay()
@@ -486,6 +509,33 @@ function inkCrop(src, x0, y0, x1, y1, outH) {
   return o;
 }
 const SUR = '王李张刘陈杨黄赵吴周徐孙马朱胡郭何高林罗郑梁谢宋唐许韩冯邓曹彭曾肖田董袁潘于蒋蔡余杜叶程苏魏吕丁任沈姚卢姜崔钟谭陆汪范金石廖贾夏韦付方白邹孟熊秦邱江尹薛闫段雷侯龙史陶黎贺顾毛郝龚邵万钱严覃武戴莫孔向汤常温康施文牛樊葛邢安齐易乔伍庞颜倪庄聂章鲁岳翟殷詹申欧耿关兰焦俞左柳甘祝包宁尚符舒阮柯纪梅童凌毕单季裴霍涂成苗谷盛曲翁冉骆蓝路游辛靳管柴蒙鲍华喻祁蒲房滕屈饶解牟艾尤阳时穆农司卓古吉缪简车项连芦麦褚娄窦戚岑景党宫费卜冷晏席卫米柏宗瞿桂全佟应臧闵苟邬边卞姬师和仇栾隋商刁沙荣巫寇桑郎甄丛仲虞敖巩明佘池查麻苑迟邝';
+/* 把一块区域里的黑字按行切开，每行单独一张图 */
+function inkLines(src, x0, y0, x1, y1, outH) {
+  const sx = Math.round(src.width * x0), sy = Math.round(src.height * y0), w = Math.round(src.width * (x1 - x0)), h = Math.round(src.height * (y1 - y0));
+  const c = document.createElement('canvas'); c.width = w; c.height = h;
+  const g = c.getContext('2d', {willReadFrequently: true}); g.drawImage(src, sx, sy, w, h, 0, 0, w, h);
+  const d = g.getImageData(0, 0, w, h).data, mx = new Uint8Array(w * h);
+  for (let i = 0, j = 0; i < d.length; i += 4, j++) mx[j] = Math.max(d[i], d[i + 1], d[i + 2]);
+  const srt = Array.from(mx).sort((a, b) => a - b), lo = srt[Math.floor(srt.length * .01)], md = srt[Math.floor(srt.length * .5)];
+  const th = lo + (md - lo) * .5, rows = new Array(h).fill(0);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) if (mx[y * w + x] < th) rows[y]++;
+  const bands = []; let cur = null;
+  for (let y = 0; y <= h; y++) {
+    if (y < h && rows[y] >= Math.max(2, w * .01) && rows[y] < w * .6) { if (!cur) cur = {a: y, b: y, m: 0}; cur.b = y; cur.m += rows[y]; }
+    else if (cur) { if (cur.b - cur.a >= h * .06) bands.push(cur); cur = null; }
+  }
+  return bands.slice(0, 3).map(b => {
+    let l = w, r = 0;
+    for (let y = b.a; y <= b.b; y++) for (let x = 0; x < w; x++) if (mx[y * w + x] < th) { if (x < l) l = x; if (x > r) r = x; }
+    const lh = b.b - b.a + 1, pad = Math.round(lh * .35);
+    const bx = Math.max(0, l - pad), by = Math.max(0, b.a - pad), bw = Math.min(w, r + pad) - bx, bh = Math.min(h, b.b + pad) - by;
+    const o = document.createElement('canvas'), k = outH / bh;
+    o.width = Math.max(1, Math.round(bw * k)); o.height = outH;
+    const og = o.getContext('2d'); og.fillStyle = '#fff'; og.fillRect(0, 0, o.width, o.height);
+    og.drawImage(c, bx, by, bw, bh, 0, 0, o.width, o.height);
+    return o;
+  });
+}
 /* card：已经裁到身份证边框的图（framed=true），或者一整张照片 */
 async function readCard(card, framed) {
   const votes = {};
@@ -532,8 +582,28 @@ async function readCard(card, framed) {
     /* 整张图再找一次“姓名”那行 */
     name = parseName(await ocrText('name', clean(card, 0), '3'));
   }
-  return {name, id, sure: !!id && idPlausible(id)};
+  /* 民族：第二行右边那个黑字 */
+  let nation = '';
+  if (framed) for (const H of [50, 80, 36]) {
+    const c = inkCrop(card, .38, .16, .62, .33, H); if (!c) continue;
+    const t = (await ocrText('name', c)).replace(/[^\u4e00-\u9fa5]/g, '').replace(/民族|族/g, '');
+    nation = NATIONS.find(n => t.includes(n)) || '';
+    if (nation) break;
+  }
+  /* 住址：可能有两三行 */
+  let addr = '';
+  if (framed) {
+    for (const c of inkLines(card, .16, .42, .63, .76, 56)) {
+      const t = (await ocrText('name', c)).replace(/^(住址|住|址)/, '').replace(/[^\u4e00-\u9fa50-9\-－号室栋幢单元层#（）()]/g, '');
+      addr += t;
+    }
+    addr = addr.replace(/^(住址|住|址)/, '');
+    if (addr.length < 4) addr = '';
+  }
+  return {name, id, nation, addr, sure: !!id && idPlausible(id)};
 }
+const NATIONS = '汉 蒙古 回 藏 维吾尔 苗 彝 壮 布依 朝鲜 满 侗 瑶 白 土家 哈尼 哈萨克 傣 黎 傈僳 佤 畲 高山 拉祜 水 东乡 纳西 景颇 柯尔克孜 土 达斡尔 仫佬 羌 布朗 撒拉 毛南 仡佬 锡伯 阿昌 普米 塔吉克 怒 乌孜别克 俄罗斯 鄂温克 德昂 保安 裕固 京 塔塔尔 独龙 鄂伦春 赫哲 门巴 珞巴 基诺'.split(' ').sort((a, b) => b.length - a.length);
+$('#nations').innerHTML = NATIONS.map(n => `<option value="${n}">`).join('');
 function parseName(text) {
   const lines = text.replace(/[ \t]/g, '').split('\n');
   for (const l of lines) {
@@ -559,8 +629,10 @@ async function runOcr(card, framed) {
     if (!v.name && !v.id) { st.textContent = '没认出来。请把身份证放平、避开灯光反光，对准框再拍一次。'; return; }
     if (v.name) $('#name').value = v.name;
     if (v.id) $('#idno').value = v.id;
+    if (v.nation) $('#nation').value = v.nation;
+    if (v.addr) $('#addr').value = v.addr;
     checkId();
-    st.textContent = v.sure && v.name ? '识别好了，请对照身份证核对一下姓名。' : !v.sure && v.id ? '号码可能认错了，请对照身份证仔细核对。' : '只认出一部分，没认出的请手动填写。';
+    st.textContent = v.sure && v.name ? '识别好了，请对照身份证核对一下姓名和住址。' : !v.sure && v.id ? '号码可能认错了，请对照身份证仔细核对。' : '只认出一部分，没认出的请手动填写。';
     if (!$('#room').value) $('#rooms').scrollIntoView({block: 'center'});
   } catch (err) {
     if (err && err.message === 'timeout') { const at = ready ? '识别' : loadMsg || '启动'; resetWorker(); st.textContent = `识别卡住了，已经停下（卡在：${at}）。请再拍一次，或手动填写。`; }
@@ -633,7 +705,9 @@ function card(s) {
   const out = !inside(s);
   return `<div class="card${out ? ' done' : ''}"><div class="top"><span class="room">${esc(s.room)} 房</span><span class="nm">${esc(s.name)}</span></div>
   <div class="meta">${esc(showDay(s.date))} 入住${out ? ' · ' + esc(hm(s.outAt)) + ' 已退房' : ''}</div>
-  <div class="meta">身份证：${esc(maskId(s.idNo))}</div>
+  <div class="meta">身份证：${esc(s.idNo)}</div>
+  <div class="meta">${esc([s.sex, s.nation && s.nation + '族', s.birth].filter(Boolean).join('　'))}</div>
+  ${s.addr ? `<div class="meta">住址：${esc(s.addr)}</div>` : ''}
   <div class="meta">手机：${esc(s.phone || '未填')}</div>
   <div class="meta">房费：${feeText(s)}</div>
   <div class="meta">累计 <span class="badge">${countOf(s.idNo)} 次</span></div>
@@ -681,7 +755,7 @@ function renderFind() {
   box.innerHTML = people.map(all => {
     const p = all[0];
     return `<div class="card"><div class="top"><span class="nm">${esc(p.name)}</span><span class="badge">住过 ${all.length} 次</span></div>
-    <div class="meta">身份证：${esc(p.idNo)}</div><div class="meta">手机：${esc(p.phone || '未填')}</div>
+    <div class="meta">身份证：${esc(p.idNo)}</div><div class="meta">${esc([p.sex, p.nation && p.nation + '族', p.birth].filter(Boolean).join('　'))}</div>${p.addr ? `<div class="meta">住址：${esc(p.addr)}</div>` : ''}<div class="meta">手机：${esc(p.phone || '未填')}</div>
     <ul class="trips">${all.slice(0, 20).map(s => `<li>${esc(showDay(s.date))}　${esc(s.room)} 房${paidOf(s) ? '　' + yuan(paidOf(s)) + '元' : ''}${inside(s) ? '　在住' : ''} <button type="button" class="ghost" style="min-height:44px;font-size:17px;padding:2px 10px;margin-left:6px" data-edit="${esc(s.id)}">修改</button></li>`).join('')}</ul></div>`;
   }).join('');
 }
@@ -697,9 +771,10 @@ document.addEventListener('click', async e => {
     const s = stays.find(x => x.id === ed.dataset.edit); if (!s) return;
     go('add');
     editingId = s.id;
-    $('#room').value = s.room; $('#name').value = s.name; $('#idno').value = s.idNo; $('#phone').value = s.phone || ''; $('#fee').value = s.fee || ''; $('#date').value = s.date; setMode(s.feeMode === 'night' ? 'night' : 'once');
+    $('#room').value = s.room; $('#name').value = s.name; $('#idno').value = s.idNo; $('#phone').value = s.phone || ''; $('#nation').value = s.nation || ''; $('#addr').value = s.addr || ''; $('#fee').value = s.fee || ''; $('#date').value = s.date; setMode(s.feeMode === 'night' ? 'night' : 'once');
     renderRooms();
     checkId(); checkPhone();
+    if (s.sex) $('#sex').value = s.sex; if (s.birth) $('#birth').value = s.birth;
     $('#saveBtn').textContent = '保存修改';
     $('#ocrStatus').textContent = '正在修改 ' + s.room + ' 房 ' + s.name + ' 的登记';
   }
@@ -736,8 +811,8 @@ $('#exportBtn').onclick = async () => {
   }
 };
 $('#csvBtn').onclick = () => {
-  const rows = [['入住日期', '退房时间', '房间号', '姓名', '身份证号', '手机号', '收费方式', '房价', '实收', '累计次数']]
-    .concat([...stays].sort((a, b) => a.date.localeCompare(b.date)).map(s => [s.date, s.outAt ? localDay(new Date(s.outAt)) + ' ' + hm(s.outAt) : '在住', s.room, s.name, "'" + s.idNo, s.phone || '', s.feeMode === 'night' ? '按晚' : '一次收', s.fee || '', paidOf(s) || '', countOf(s.idNo)]));
+  const rows = [['入住日期', '退房时间', '房间号', '姓名', '身份证号', '性别', '民族', '出生日期', '住址', '手机号', '收费方式', '房价', '实收', '累计次数']]
+    .concat([...stays].sort((a, b) => a.date.localeCompare(b.date)).map(s => [s.date, s.outAt ? localDay(new Date(s.outAt)) + ' ' + hm(s.outAt) : '在住', s.room, s.name, "'" + s.idNo, s.sex || '', s.nation || '', s.birth || '', s.addr || '', s.phone || '', s.feeMode === 'night' ? '按晚' : '一次收', s.fee || '', paidOf(s) || '', countOf(s.idNo)]));
   const csv = '\ufeff' + rows.map(r => r.map(v => '"' + String(v).replace(/"/g, '""') + '"').join(',')).join('\r\n');
   giveFile('客房登记-' + localDay() + '.csv', new Blob([csv], {type: 'text/csv'}));
 };
@@ -753,7 +828,7 @@ $('#importFile').addEventListener('change', async () => {
     const have = new Set(stays.map(x => x.id));
     const add = good.filter(x => !have.has(x.id));
     if (await dialog(`备份里有 ${good.length} 条记录，其中 ${add.length} 条是这部手机上没有的。要加进来吗？`, [{t: '加进来', main: true}, {t: '不要'}]) !== 0) return;
-    const keys = ['id', 'room', 'name', 'idNo', 'phone', 'fee', 'feeMode', 'paid', 'date', 'outAt', 'savedAt'];
+    const keys = ['id', 'room', 'name', 'idNo', 'sex', 'nation', 'birth', 'addr', 'phone', 'fee', 'feeMode', 'paid', 'date', 'outAt', 'savedAt'];
     for (const x of add) { const r = {}; for (const k of keys) r[k] = x[k] == null ? '' : String(x[k]); stays.push(r); }
     saveAll(); render();
     dialog(`恢复好了，加了 ${add.length} 条。`, [{t: '好的', main: true}]);
