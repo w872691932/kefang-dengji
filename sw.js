@@ -1,4 +1,4 @@
-const C = 'hotel-v8';
+const C = 'hotel-v9';
 const OCR = 'hotel-ocr-1';  /* 识别程序和字库单独存放，app 更新时不删，不用重新下载 */
 const FILES = ['./', './index.html', './manifest.webmanifest', './icon-180.png', './icon-192.png', './icon-512.png', './ocr/tesseract.min.js'];
 const OCR_FILES = ['./ocr/worker.min.js', './ocr/core/tesseract-core-simd-lstm.wasm.js', './ocr/lang/chi_sim.traineddata.gz', './ocr/lang/eng.traineddata.gz'];

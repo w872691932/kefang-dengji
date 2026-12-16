@@ -134,16 +134,11 @@ nav button[aria-current=page]{color:var(--red);box-shadow:inset 0 5px 0 var(--re
     <p class="warn" id="idWarn"></p>
     <div class="visit" id="visit"></div>
 
-    <div class="row2">
-      <div><label for="sex">性别</label><input id="sex" placeholder="男/女"></div>
-      <div><label for="nation">民族</label><input id="nation" placeholder="例如 汉" list="nations"></div>
-    </div>
+    <label for="nation">民族</label>
+    <input id="nation" placeholder="例如 汉" list="nations">
     <datalist id="nations"></datalist>
-    <label for="birth">出生日期</label>
-    <input id="birth" placeholder="例如 1975年3月8日">
-    <label for="addr">住址</label>
-    <textarea id="addr" rows="2" placeholder="身份证上的住址"></textarea>
-    <p class="hint">性别和出生日期会按身份证号自动填好。</p>
+    <!-- 性别、出生日期、住址：自动填写并保存，页面上不显示，只在导出表格里有 -->
+    <input id="sex" type="hidden"><input id="birth" type="hidden"><input id="addr" type="hidden">
 
     <label for="phone">手机号</label>
     <input id="phone" type="tel" inputmode="tel" placeholder="11位手机号" maxlength="11">
@@ -367,7 +362,7 @@ $('#form').addEventListener('submit', async e => {
     sex: $('#sex').value.trim(),
     nation: $('#nation').value.trim(),
     birth: $('#birth').value.trim(),
-    addr: $('#addr').value.trim().replace(/\s+/g, ''),
+    addr: String($('#addr').value || '').trim().replace(/\s+/g, ''),
     fee: $('#fee').value.trim() === '' ? '' : String(money($('#fee').value)),
     feeMode,
     date: $('#date').value || localDay()
@@ -691,7 +686,7 @@ async function runOcr(card, framed) {
     if (v.nation) $('#nation').value = v.nation;
     if (v.addr) $('#addr').value = v.addr;
     checkId();
-    st.textContent = v.sure && v.name ? '识别好了，请对照身份证核对一下姓名和住址。' : !v.sure && v.id ? '号码可能认错了，请对照身份证仔细核对。' : '只认出一部分，没认出的请手动填写。';
+    st.textContent = v.sure && v.name ? '识别好了，请对照身份证核对一下姓名和号码。' : !v.sure && v.id ? '号码可能认错了，请对照身份证仔细核对。' : '只认出一部分，没认出的请手动填写。';
     if (!$('#room').value) $('#rooms').scrollIntoView({block: 'center'});
   } catch (err) {
     if (err && err.message === 'timeout') { const at = ready ? '识别' : loadMsg || '启动'; resetWorker(); st.textContent = `识别卡住了，已经停下（卡在：${at}）。请再拍一次，或手动填写。`; }
@@ -875,6 +870,9 @@ async function onPicked(e) {
     waiting = false;
     st.textContent = '';
     if (found) {
+      /* 照片本身就是裁好的身份证：直接用整张 */
+      const r = found.rot, rr = r.width / r.height;
+      if (rr > 1.45 && rr < 1.75 && found.box.w > r.width * 0.8) found.box = {x: 0, y: 0, w: r.width};
       /* 找到了就直接识别，不用再点；框错了可以点“手动框选” */
       lastPick = found;
       cropRun(found.rot, found.box);
@@ -893,8 +891,7 @@ function card(s) {
   return `<div class="card${out ? ' done' : ''}"><div class="top"><span class="room">${esc(s.room)} 房</span><span class="nm">${esc(s.name)}</span></div>
   <div class="meta">${esc(showDay(s.date))} 入住${out ? ' · ' + esc(hm(s.outAt)) + ' 已退房' : ''}</div>
   <div class="meta">身份证：${esc(s.idNo)}</div>
-  <div class="meta">${esc([s.sex, s.nation && s.nation + '族', s.birth].filter(Boolean).join('　'))}</div>
-  ${s.addr ? `<div class="meta">住址：${esc(s.addr)}</div>` : ''}
+  ${s.nation ? `<div class="meta">${esc(s.nation)}族</div>` : ''}
   <div class="meta">手机：${esc(s.phone || '未填')}</div>
   <div class="meta">房费：${feeText(s)}</div>
   <div class="meta">累计 <span class="badge">${countOf(s.idNo)} 次</span></div>
@@ -942,7 +939,7 @@ function renderFind() {
   box.innerHTML = people.map(all => {
     const p = all[0];
     return `<div class="card"><div class="top"><span class="nm">${esc(p.name)}</span><span class="badge">住过 ${all.length} 次</span></div>
-    <div class="meta">身份证：${esc(p.idNo)}</div><div class="meta">${esc([p.sex, p.nation && p.nation + '族', p.birth].filter(Boolean).join('　'))}</div>${p.addr ? `<div class="meta">住址：${esc(p.addr)}</div>` : ''}<div class="meta">手机：${esc(p.phone || '未填')}</div>
+    <div class="meta">身份证：${esc(p.idNo)}</div>${p.nation ? `<div class="meta">${esc(p.nation)}族</div>` : ''}<div class="meta">手机：${esc(p.phone || '未填')}</div>
     <ul class="trips">${all.slice(0, 20).map(s => `<li>${esc(showDay(s.date))}　${esc(s.room)} 房${paidOf(s) ? '　' + yuan(paidOf(s)) + '元' : ''}${inside(s) ? '　在住' : ''} <button type="button" class="ghost" style="min-height:44px;font-size:17px;padding:2px 10px;margin-left:6px" data-edit="${esc(s.id)}">修改</button></li>`).join('')}</ul></div>`;
   }).join('');
 }
