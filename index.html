@@ -79,6 +79,16 @@ nav button[aria-current=page]{color:var(--red);box-shadow:inset 0 5px 0 var(--re
 #camTip{position:absolute;left:0;right:0;top:calc(38% + 33vw);margin:0;padding:0 16px;color:#fff;text-align:center;font-size:21px;line-height:1.5}
 #camBar{position:absolute;left:0;right:0;bottom:0;display:flex;align-items:center;justify-content:space-around;padding:16px 12px calc(20px + env(safe-area-inset-bottom))}
 #camBar .ghost{background:rgba(255,255,255,.15);color:#fff;border-color:rgba(255,255,255,.4);min-width:96px}
+#crop{position:fixed;inset:0;background:#111;z-index:8;display:flex;flex-direction:column}
+#crop[hidden]{display:none}
+#cropStage{position:relative;flex:1;overflow:hidden;touch-action:none}
+#cropCv{position:absolute}
+#cropBox{position:absolute;border:4px solid #ffd54f;border-radius:12px;box-shadow:0 0 0 100vmax rgba(0,0,0,.5);touch-action:none;cursor:move}
+#cropHandle{position:absolute;right:-22px;bottom:-22px;width:44px;height:44px;border-radius:50%;background:#ffd54f;border:4px solid #fff;cursor:nwse-resize}
+#cropTip{margin:0;padding:12px 16px 0;color:#fff;font-size:20px;line-height:1.45;text-align:center}
+#cropBar{display:flex;gap:10px;padding:12px 12px calc(16px + env(safe-area-inset-bottom))}
+#cropBar .ghost{background:rgba(255,255,255,.15);color:#fff;border-color:rgba(255,255,255,.4);flex:1}
+#cropBar .big{flex:2}
 #camShot{width:84px;height:84px;border-radius:50%;background:#fff;border:6px solid #ffd54f}
 .dlg{position:fixed;inset:0;background:rgba(0,0,0,.55);display:flex;align-items:center;justify-content:center;padding:16px;z-index:9}
 .dlg[hidden]{display:none}
@@ -108,6 +118,7 @@ nav button[aria-current=page]{color:var(--red);box-shadow:inset 0 5px 0 var(--re
   <p class="hint">拍身份证有照片的那一面，自动填写姓名和身份证号。</p>
   <img id="preview" alt="身份证照片" hidden>
   <div class="status" id="ocrStatus" role="status"></div>
+  <button type="button" class="ghost" id="reCrop" hidden style="width:100%;margin-top:10px">认错了？手动框选身份证</button>
 
   <form id="form" autocomplete="off">
     <label>房间号 <span id="roomShow" style="color:var(--red)"></span></label>
@@ -195,6 +206,16 @@ nav button[aria-current=page]{color:var(--red);box-shadow:inset 0 5px 0 var(--re
     <button type="button" class="ghost" id="camCancel">取消</button>
     <button type="button" id="camShot" aria-label="拍照"></button>
     <button type="button" class="ghost" id="camAlbum">从相册选</button>
+  </div>
+</div>
+
+<div id="crop" hidden>
+  <div id="cropStage"><canvas id="cropCv"></canvas><div id="cropBox"><span id="cropHandle"></span></div></div>
+  <p id="cropTip"></p>
+  <div id="cropBar">
+    <button type="button" class="ghost" id="cropCancel">取消</button>
+    <button type="button" class="ghost" id="cropRot">旋转</button>
+    <button type="button" class="big" id="cropOk">就是这里</button>
   </div>
 </div>
 
@@ -286,7 +307,7 @@ function resetForm() {
   setMode('once');
   renderRooms();
   $('#date').value = localDay();
-  $('#preview').hidden = true; $('#preview').removeAttribute('src');
+  $('#preview').hidden = true; $('#preview').removeAttribute('src'); $('#reCrop').hidden = true;
   $('#ocrStatus').textContent = '';
   $('#saveBtn').textContent = '保存登记';
   checkId(); checkPhone(); $('#formWarn').textContent = '';
@@ -717,9 +738,125 @@ $('#camShot').onclick = () => {
   if (!$('#camVideo').videoWidth) return;
   const c = grabFrame();
   closeCam();
+  $('#reCrop').hidden = true;
   runOcr(c, true);
 };
-/* 系统相机拍的照片，或者相册里选的照片 */
+/* 系统相机拍的照片，或者相册里选的照片：先找身份证，再让人确认框 */
+/* ---------- 相册照片：自动找身份证 + 手动调整 ---------- */
+const CARD_R = 85.6 / 54;
+function rotCanvas(src, deg) {
+  if (!deg) return src;
+  const c = document.createElement('canvas');
+  const sw = deg % 180 ? src.height : src.width, sh = deg % 180 ? src.width : src.height;
+  c.width = sw; c.height = sh;
+  const g = c.getContext('2d');
+  g.translate(sw / 2, sh / 2); g.rotate(deg * Math.PI / 180); g.drawImage(src, -src.width / 2, -src.height / 2);
+  return c;
+}
+function scaledCopy(src, maxSide) {
+  const k = Math.min(1, maxSide / Math.max(src.width, src.height));
+  const c = document.createElement('canvas');
+  c.width = Math.round(src.width * k); c.height = Math.round(src.height * k);
+  c.getContext('2d').drawImage(src, 0, 0, c.width, c.height);
+  return {c, k};
+}
+/* 在整张照片里找身份证号那一行，按号码的位置推算整张卡；照片横竖都试 */
+async function detectCard(src) {
+  /* 先快速试一遍；找不到再用更清楚的大图、换一种读法试 */
+  for (const [side, pre, psm] of [[1400, 1, '11'], [2400, 0, '11'], [2000, 2, '3']])
+  for (const deg of [0, 90, 270, 180]) {
+    const r = rotCanvas(src, deg), {c, k} = scaledCopy(r, side);
+    const lines = await ocrLines('id', pre === 1 ? clean(c, 0) : pre === 2 ? clean(c, 1) : c, psm);
+    for (const l of lines) {
+      const t = String(l.text || '').toUpperCase().replace(/[^0-9X]/g, '');
+      const cand = idCandidates(t).find(idPlausible);
+      if (!cand) continue;
+      const i = t.indexOf(cand), b = l.bbox, lw = b.x1 - b.x0;
+      const x0 = b.x0 + lw * i / t.length, x1 = b.x0 + lw * (i + 18) / t.length, yc = (b.y0 + b.y1) / 2;
+      const W = (x1 - x0) / 0.62, H = W / CARD_R;
+      return {deg, rot: r, box: {x: (x0 - 0.345 * W) / k, y: (yc - 0.895 * H) / k, w: W / k}};
+    }
+  }
+  return null;
+}
+async function ocrLines(kind, canvas, psm) {
+  const w = await getWorker();
+  const key = kind + psm;
+  if (curKind !== key) { await w.setParameters({tessedit_char_whitelist: kind === 'id' ? '0123456789X' : '', tessedit_pageseg_mode: psm}); curKind = key; }
+  const r = await w.recognize(canvas, {}, {blocks: true, text: true});
+  const out = [];
+  for (const b of r.data.blocks || []) for (const p of b.paragraphs || []) for (const l of p.lines || []) out.push(l);
+  return out;
+}
+
+let crop = null;
+function showCrop(src, box, found) {
+  crop = {src, box};
+  if (!box) { const w = src.width * 0.8; crop.box = {x: src.width * 0.1, y: (src.height - w / CARD_R) / 2, w}; }
+  $('#cropTip').textContent = found ? '拖动黄框对准身份证，拖右下角圆点改大小，再点“就是这里”。' : '没自动找到身份证，请把黄框拖到身份证上（拖右下角圆点改大小）。';
+  $('#crop').hidden = false;
+  drawCrop();
+}
+function drawCrop() {
+  const st = $('#cropStage'), cv = $('#cropCv'), {src, box} = crop;
+  const s = Math.min(st.clientWidth / src.width, st.clientHeight / src.height);
+  crop.s = s;
+  cv.width = Math.round(src.width * s); cv.height = Math.round(src.height * s);
+  cv.getContext('2d').drawImage(src, 0, 0, cv.width, cv.height);
+  crop.ox = (st.clientWidth - cv.width) / 2; crop.oy = (st.clientHeight - cv.height) / 2;
+  cv.style.left = crop.ox + 'px'; cv.style.top = crop.oy + 'px';
+  placeBox();
+}
+function placeBox() {
+  const {box, s, ox, oy} = crop, b = $('#cropBox');
+  b.style.left = (ox + box.x * s) + 'px'; b.style.top = (oy + box.y * s) + 'px';
+  b.style.width = box.w * s + 'px'; b.style.height = box.w / CARD_R * s + 'px';
+}
+{
+  let drag = null;
+  $('#cropBox').addEventListener('pointerdown', e => {
+    e.preventDefault();
+    $('#cropBox').setPointerCapture(e.pointerId);
+    drag = {mode: e.target.id === 'cropHandle' ? 'size' : 'move', x: e.clientX, y: e.clientY, b: {...crop.box}};
+  });
+  $('#cropBox').addEventListener('pointermove', e => {
+    if (!drag) return;
+    const dx = (e.clientX - drag.x) / crop.s, dy = (e.clientY - drag.y) / crop.s;
+    if (drag.mode === 'move') { crop.box.x = drag.b.x + dx; crop.box.y = drag.b.y + dy; }
+    else crop.box.w = Math.max(crop.src.width * 0.15, drag.b.w + Math.max(dx, dy * CARD_R));
+    placeBox();
+  });
+  const end = () => { drag = null; };
+  $('#cropBox').addEventListener('pointerup', end);
+  $('#cropBox').addEventListener('pointercancel', end);
+}
+$('#cropCancel').onclick = () => { $('#crop').hidden = true; crop = null; $('#ocrStatus').textContent = ''; };
+$('#cropRot').onclick = () => {
+  const src = rotCanvas(crop.src, 90), w = src.width * 0.8;
+  crop = {src, box: {x: src.width * 0.1, y: (src.height - w / CARD_R) / 2, w}};
+  $('#cropTip').textContent = '请把黄框拖到身份证上（拖右下角圆点改大小）。';
+  drawCrop();
+};
+let lastPick = null;
+$('#reCrop').onclick = () => { if (lastPick) showCrop(lastPick.rot, {...lastPick.box}, true); };
+function cropRun(src, box) {
+  const h = box.w / CARD_R;
+  const outW = Math.min(1400, Math.round(box.w));
+  const c = document.createElement('canvas');
+  c.width = outW; c.height = Math.round(outW / CARD_R);
+  const g = c.getContext('2d'); g.fillStyle = '#fff'; g.fillRect(0, 0, c.width, c.height);
+  g.drawImage(src, box.x, box.y, box.w, h, 0, 0, c.width, c.height);
+  runOcr(c, true);
+}
+$('#cropOk').onclick = () => {
+  const {src, box} = crop;
+  $('#crop').hidden = true; crop = null;
+  lastPick = {rot: src, box: {...box}};
+  $('#reCrop').hidden = false;
+  cropRun(src, box);
+};
+window.addEventListener('resize', () => { if (crop) drawCrop(); });
+
 async function onPicked(e) {
   const inp = e.target, f = inp.files[0];
   inp.value = '';
@@ -727,16 +864,24 @@ async function onPicked(e) {
   warmOcr();
   const url = URL.createObjectURL(f);
   const img = new Image();
-  img.onload = () => {
-    const k = Math.min(1, 1600 / Math.max(img.naturalWidth, img.naturalHeight));
-    const c = document.createElement('canvas');
-    c.width = Math.round(img.naturalWidth * k); c.height = Math.round(img.naturalHeight * k);
-    c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
-    /* 相册照片：横放的身份证照片多半就是卡片本身，按卡片读；不像就整张读 */
-    const r = c.width / c.height;
-    runOcr(c, r > 1.45 && r < 1.75);
+  img.onload = async () => {
+    const {c} = scaledCopy(img, 2400);
+    const st = $('#ocrStatus');
+    $('#preview').hidden = true;
+    st.textContent = '正在照片里找身份证…';
+    waiting = true;
+    let found = null;
+    try { if (window.Tesseract) found = await detectCard(c); } catch (err) {}
+    waiting = false;
+    st.textContent = '';
+    if (found) {
+      /* 找到了就直接识别，不用再点；框错了可以点“手动框选” */
+      lastPick = found;
+      cropRun(found.rot, found.box);
+      $('#reCrop').hidden = false;
+    } else showCrop(c, null, false);
   };
-  img.onerror = () => { $('#ocrStatus').textContent = '这张照片打不开，请再拍一次。'; };
+  img.onerror = () => { $('#ocrStatus').textContent = '这张照片打不开，请再选一次。'; };
   img.src = url;
 }
 $('#file').addEventListener('change', onPicked);
